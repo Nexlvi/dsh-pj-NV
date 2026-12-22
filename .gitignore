@@ -1,0 +1,8 @@
+/upstream/
+/downloads/
+/node_modules/
+/runtime/
+*.log
+__pycache__/
+.DS_Store
+Thumbs.db

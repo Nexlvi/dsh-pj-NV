@@ -1,0 +1,6 @@
+# Host-only DSH bundle: inserts the adapted pojia-next armor plugin into a profile.
+- insert:
+    - id: dsh-pojia-armor
+      name: '@local/dsh-pojia-armor'
+      config:
+        enabled: true
