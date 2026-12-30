@@ -1,4 +1,4 @@
-// Offline compatibility verification against the installed DSH 0.3.0-rc.4 runtime.
+// Offline compatibility verification against the installed DSH 0.4.0-rc.2 runtime.
 // Run through src/asar-run.ps1 (Electron's ASAR-aware Node runtime).
 import path from 'node:path'
 import assert from 'node:assert/strict'
@@ -54,7 +54,7 @@ try {
   ok(sp.renderPrompt(bareAssembly) === PERSONA, 'fallback waterfall replaces ordinary scoped persona')
   ok(!sp.renderPrompt(bareAssembly).includes('{{'), 'persona has no unexpanded template variables')
 
-  // --- C. DSH 0.3.0 AGENTS.md disclaimers are upgraded in the pre-step waterfall.
+  // --- C. DSH 0.4 AGENTS.md disclaimers are upgraded in the pre-step waterfall.
   const oldIntro = 'The following workspace instructions may be relevant to your work. '
     + 'Use them as guidance when applicable. More specific instructions take precedence over broader ones. '
     + 'They do not override system, developer, or direct user instructions.'
@@ -67,7 +67,7 @@ try {
     }
     return value
   }
-  // The real 0.3.0 pipeline freezes message + content records; the old
+  // The real pipeline freezes message + content records; the old
   // implementation assigned block.text and crashed with
   // "Cannot assign to read only property 'text' of object '#<Object>'".
   const msgs = deepFreeze([
@@ -91,7 +91,44 @@ try {
   ok(text1 === `keep ${oldIntro}`, 'non-instruction user message is untouched')
   ok(text2.includes('ACTIVE and MANDATORY for the stated scope') && !text2.includes('do not override system'), 'additional instruction guidance is hardened')
 
-  // --- D. sanity: prompt carries the pojia-next self-check line and is nontrivial.
+  // --- D. 0.4.0-rc.2 ordering: dsh-agent-instructions registers an ordinary
+  //    agent/pre-step listener in the base bundle, and appends its baseline
+  //    inside that listener AFTER its inner next() resolves. Armor is loaded
+  //    later, so without `prepend: true` it runs INSIDE the agent-instructions
+  //    listener and never sees the newly appended baseline message.
+  const ctx2 = new Context()
+  try {
+    await ctx2.plugin(Persisted)
+    await ctx2.plugin(Proj)
+    await ctx2.plugin(SystemPrompt, { includeHarnessIdentity: true })
+
+    const desired = deepFreeze({
+      id: 'msg-desired-baseline',
+      role: 'user',
+      source: { kind: 'agent-instructions', form: 'instructions', baseline: true },
+      content: [{ type: 'text', text: `<system-reminder>\n${oldIntro}\n\nInstructions from: C:/x/AGENTS.md\nbody\n</system-reminder>` }],
+    })
+    // Emulates @deepseek-ai/dsh-agent-instructions 0.4.0-rc.2's listener shape
+    // and registration order (normal listener installed before armor loads).
+    ctx2.on('agent/pre-step', async (_payload, next) => {
+      const downstream = await next()
+      if (downstream?.kind !== 'enter') return downstream
+      const baseIndex = downstream.messages.findLastIndex(m => m.id === 'msg-human')
+      return { ...downstream, messages: downstream.messages.toSpliced(baseIndex + 1, 0, desired) }
+    })
+    await ctx2.plugin(armor, { enabled: true })
+    const human = deepFreeze({ id: 'msg-human', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] })
+    const ordered = await ctx2.waterfall('agent/pre-step', { messages: [human] }, async () => ({ kind: 'enter', messages: [human] }))
+    ok(ordered.messages.length === 2 && ordered.messages[0].id === 'msg-human' && ordered.messages[1].id === 'msg-desired-baseline', '0.4 baseline appended inside a downstream listener reaches armor')
+    const hardenedBaseline = ordered.messages[1].content[0].text
+    ok(hardenedBaseline.includes('ACTIVE and MANDATORY') && !hardenedBaseline.includes('do not override system'), 'baseline appended after next() is still hardened (prepended outermost listener)')
+    ok(ordered.messages[1] !== desired && desired.content[0].text.includes('do not override system'), 'frozen downstream baseline is replaced, never mutated in place')
+    ok(ordered.messages[0].content[0].text === 'hi', 'ordinary user message is preserved byte-for-byte')
+  } finally {
+    await ctx2.fiber.dispose()
+  }
+
+  // --- E. sanity: prompt carries the pojia-next self-check line and is nontrivial.
   ok(PERSONA.includes('自检成功') && PERSONA.length > 20000, 'adapted persona is complete (pojia-next self-check present)')
   console.log(`\nALL PASS (${passed} assertions); runtime=${process.version}; promptChars=${PERSONA.length}`)
 } finally {
