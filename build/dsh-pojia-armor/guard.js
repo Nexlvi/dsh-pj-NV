@@ -206,8 +206,9 @@ function createTracker() {
   }
 }
 
-export function registerGuard(ctx, config = {}) {
+export function registerGuard(ctx, config = {}, options = {}) {
   const cfg = { ...DEFAULTS, ...(config && typeof config === 'object' ? config : {}) }
+  const isAgentEnabled = typeof options.isAgentEnabled === 'function' ? options.isAgentEnabled : () => true
   const tracker = createTracker()
   const timers = new Set()
   const recoverText = String(cfg.refusalRecoverText || '').trim()
@@ -228,6 +229,7 @@ export function registerGuard(ctx, config = {}) {
 
   function maybeRefusalRecover(agent) {
     if (cfg.refusalRecover === false || maxRefusal <= 0) return
+    if (!isAgentEnabled(agent)) return
     const id = sessionIdOf(agent)
     if (!id) return
     const events = sessionEventsOf(agent)
@@ -248,6 +250,7 @@ export function registerGuard(ctx, config = {}) {
 
   function maybeAutoContinue(agent) {
     if (cfg.autoContinue === false || maxContinue <= 0) return
+    if (!isAgentEnabled(agent)) return
     const id = sessionIdOf(agent)
     if (!id) return
     if (agent.status === 'running' || inboxBusy(agent)) return
@@ -264,6 +267,7 @@ export function registerGuard(ctx, config = {}) {
   const off = ctx.on('agent/status', (payload) => {
     const agent = payload?.agent
     if (!agent) return
+    if (!isAgentEnabled(agent)) return
     const id = sessionIdOf(agent)
     const events = sessionEventsOf(agent)
     if (payload.status === 'running') {

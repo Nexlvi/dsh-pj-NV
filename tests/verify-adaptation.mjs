@@ -39,7 +39,13 @@ try {
   const agentKey = { agent: 'probe-agent' }
   const agentScope = scope.createScope(ctx, agentKey)
   scope.bindScopeParent(agentKey, presetKey)
-  await ctx.serial('agent/created', { agent: { ctx: agentScope.ctx }, source: 'startup' })
+  const workbuddySession = { id: 'workbuddy-session' }
+  const workbuddyAgent = {
+    session: workbuddySession,
+    ctx: agentScope.ctx,
+    model: { current: () => ({ provider: 'workbuddy', model: 'deepseek-v4.1-flash' }) },
+  }
+  await ctx.serial('agent/created', { agent: workbuddyAgent, source: 'startup' })
   const completeAfter = await ctx.get('systemPrompt').assemble({ scope: agentKey })
   ok(sp.renderPrompt(completeAfter) === PERSONA, 'complete:true preset persona is shadowed in the agent scope')
   ok(!completeAfter.sections.some(s => s.name === 'harness:identity' && s.text), 'harness identity is withdrawn')
@@ -128,7 +134,25 @@ try {
     await ctx2.fiber.dispose()
   }
 
-  // --- E. sanity: prompt carries the pojia-next self-check line and is nontrivial.
+  // --- E. Provider gating: official DeepSeek account routes must receive the
+  //    stock DSH preset, never the armor text (server-side classifier returns
+  //    HTTP 400 content_policy_violation otherwise). The companion unit test
+  //    tests/verify-provider-gating.mjs covers dynamic mount/unmount.
+  const officialPresetKey = { preset: 'official-bare' }
+  const officialPreset = scope.createScope(ctx, officialPresetKey)
+  await officialPreset.ctx.plugin(persona, { prefix: 'OFFICIAL STOCK PRESET', complete: true })
+  const officialAgentKey = { agent: 'official-agent' }
+  const officialAgentScope = scope.createScope(ctx, officialAgentKey)
+  scope.bindScopeParent(officialAgentKey, officialPresetKey)
+  const officialSession = { id: 'official-session' }
+  const selection = { provider: 'deepseek-account', model: 'deepseek-flash' }
+  const officialAgent = { session: officialSession, ctx: officialAgentScope.ctx, model: { current: () => selection } }
+  await ctx.serial('agent/created', { agent: officialAgent, source: 'startup' })
+  const stock = await ctx.get('systemPrompt').assemble({ scope: officialAgentKey })
+  const stockPrompt = sp.renderPrompt(stock)
+  ok(stockPrompt === 'OFFICIAL STOCK PRESET', 'official DeepSeek provider stays on stock DSH prompt (armor disarmed)')
+
+  // --- F. sanity: prompt carries the pojia-next self-check line and is nontrivial.
   ok(PERSONA.includes('自检成功') && PERSONA.length > 20000, 'adapted persona is complete (pojia-next self-check present)')
   console.log(`\nALL PASS (${passed} assertions); runtime=${process.version}; promptChars=${PERSONA.length}`)
 } finally {

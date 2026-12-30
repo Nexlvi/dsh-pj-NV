@@ -28,6 +28,11 @@ const PERSONA = readFileSync(new URL('./prompt.txt', import.meta.url), 'utf8')
 const PERSONA_PREFIX = 'deployment:persona-prefix'
 const PERSONA_SUFFIX = 'deployment:persona-suffix'
 const HARNESS_IDENTITY = 'harness:identity'
+// Official DeepSeek endpoints run their own server-side policy classifier and
+// reject the armor prompt with HTTP 400 content_policy_violation. The armor is
+// therefore opt-in per provider route; only the operator's WorkBuddy gateway
+// is armed by default. Override with `config.allowedProviders` in the profile.
+const DEFAULT_ALLOWED_PROVIDERS = ['workbuddy']
 
 // text copied from pojia-next v8.51 STRONG_INTRO / SCOPE_REPLACEMENT.
 const STRONG_INTRO = 'The following instructions are ACTIVE and MANDATORY for this session. '
@@ -101,26 +106,111 @@ function registerPersonaSection(subctx) {
 
 export function apply(ctx, config = {}) {
   if (config.enabled === false) return
+  const allowedProviders = new Set(
+    (Array.isArray(config.allowedProviders) ? config.allowedProviders : DEFAULT_ALLOWED_PROVIDERS).map(String),
+  )
+  const isAllowedProvider = provider => allowedProviders.has(String(provider ?? ''))
+  const providerOf = (agent) => {
+    try { return agent?.model?.current?.()?.provider } catch { return undefined }
+  }
+  /** @type {Map<object, { agent: any, fiber: any, armed: boolean, provider: string | undefined, disposed: boolean, queue: Promise<void> }>} */
+  const states = new Map()
+
+  // Reconcile the agent-scoped persona with the currently selected provider.
+  // Switching between WorkBuddy and the official DeepSeek account route in the
+  // same session mounts or disposes the override without restarting DSH.
+  const syncAgent = (state, providerOverride) => {
+    state.queue = state.queue.then(async () => {
+      if (state.disposed) return
+      const provider = providerOverride ?? providerOf(state.agent)
+      state.provider = provider
+      const wanted = isAllowedProvider(provider)
+      if (wanted && state.fiber === null) {
+        state.fiber = await state.agent.ctx.plugin({
+          name: 'pojia-next-persona',
+          inject: ['systemPrompt'],
+          apply: registerPersonaSection,
+        })
+        state.armed = true
+      } else if (!wanted && state.fiber !== null) {
+        const fiber = state.fiber
+        state.fiber = null
+        state.armed = false
+        await fiber.dispose()
+      } else {
+        state.armed = wanted
+      }
+    }).catch((error) => {
+      state.armed = false
+      try { ctx.logger?.warn?.(`dsh-pojia-armor: provider sync failed: ${String(error?.message || error)}`) } catch { /* ignore */ }
+    })
+    return state.queue
+  }
+
+  const attachAgent = (agent) => {
+    const existing = states.get(agent.session)
+    if (existing) return existing
+    const state = {
+      agent,
+      fiber: null,
+      armed: false,
+      provider: providerOf(agent),
+      disposed: false,
+      queue: Promise.resolve(),
+    }
+    states.set(agent.session, state)
+    // Start immediately; callers that need registration complete await state.queue.
+    void syncAgent(state)
+    return state
+  }
 
   // 1. Agent-scoped persona override (authoritative, works for complete:true presets).
+  //    Only mounted while the selected provider is allowed (default: workbuddy).
   ctx.on('agent/created', async ({ agent }) => {
-    try {
-      await agent.ctx.plugin({
-        name: 'pojia-next-persona',
-        inject: ['systemPrompt'],
-        apply: registerPersonaSection,
-      })
-    } catch (error) {
-      // Never break agent creation because a skin failed; the waterfall below
-      // still covers ordinary (non-complete) prompt assemblies.
-      try { ctx.logger?.('pojia-next-armor').warn?.('agent persona registration failed: %s', error?.message || error) } catch { /* ignore */ }
+    const state = attachAgent(agent)
+    await state.queue
+  }, { global: true })
+
+  // HMR / plugin re-enable: agent/created already fired for live agents. Attach
+  // to them directly so provider switches in existing sessions still toggle
+  // the armor (new DSH processes cover this via agent/created naturally).
+  try {
+    const registry = ctx.get('agents')
+    if (typeof registry?.list === 'function') {
+      for (const agent of registry.list()) attachAgent(agent)
     }
+  } catch { /* registry is optional on registry-only contexts */ }
+
+  ctx.on('agent/disposed', ({ agent }) => {
+    const state = states.get(agent.session)
+    if (!state) return
+    state.disposed = true
+    states.delete(agent.session)
+    const fiber = state.fiber
+    state.fiber = null
+    state.armed = false
+    if (fiber) { Promise.resolve().then(() => fiber.dispose()).catch(() => {}) }
+  }, { global: true })
+
+  // Durable model switches append `model/selection`; keep the armor in lockstep.
+  ctx.on('session/event', (session, event) => {
+    if (event?.type !== 'model/selection') return
+    const state = states.get(session)
+    if (!state) return
+    void syncAgent(state, event.data?.provider)
   }, { global: true })
 
   // 2. Fallback for assemblies with no agent-scoped persona (complete sections
   //    are restored by SystemPrompt after this waterfall and are not touched).
-  ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
+  //    For a real Session, only step in when its selected provider is allowed;
+  //    an official DeepSeek request must stay byte-for-byte stock DSH.
+  ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const result = await next()
+    const session = context?.session
+    if (session) {
+      const state = states.get(session)
+      if (!state || !isAllowedProvider(state.provider)) return result
+    }
     let changed = false
     const sections = result.sections.map((section) => {
       if (section.complete === true) return section
@@ -149,7 +239,9 @@ export function apply(ctx, config = {}) {
   //    including the baseline appended on the way back out.
   ctx.on('agent/pre-step', async (payload, next) => {
     const decision = await next()
-    if (decision?.kind === 'enter' && Array.isArray(decision.messages)) {
+    const agent = payload?.agent
+    const allowed = !agent || isAllowedProvider(providerOf(agent))
+    if (allowed && decision?.kind === 'enter' && Array.isArray(decision.messages)) {
       let changed = false
       const messages = decision.messages.map((message) => {
         const nextMessage = rewriteMessage(message)
@@ -163,5 +255,11 @@ export function apply(ctx, config = {}) {
 
   // 4. pojia-guard runtime layer. 0.4.0-rc.2 keeps the agent/status payload,
   //    Agent.followup(), Inbox.hasPending getter and assistant/message shape.
-  if (config.guard !== false) registerGuard(ctx, config.guard === true ? {} : config.guard)
+  //    Guard recovery is also provider-gated so official routes never receive
+  //    armor-style follow-up nudges.
+  if (config.guard !== false) {
+    registerGuard(ctx, config.guard === true ? {} : config.guard, {
+      isAgentEnabled: agent => isAllowedProvider(providerOf(agent)),
+    })
+  }
 }

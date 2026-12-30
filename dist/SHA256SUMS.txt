@@ -2,3 +2,4 @@ f6b38f6af404fa561c325b3cb456da4b2f15707acecfa730c0ef8021176d9893  dsh-pojia-armo
 8122d7cc6ed9fe28afae677bb3a0220bfa985698aef0fd766dbda33ad94e62f5  dsh-pojia-armor-0.3.0-rc.4.3.zip
 fa54bef5c477fe334bf47e852ae97c3b0175b636e1c4f5ebec8b5e48f14a449d  dsh-pojia-armor-0.3.0-rc.4.4.zip
 33765462eae69c5cdc0eb18a44e626f3eaf1163b20ab7f66f7da41f665bf2cb2  dsh-pojia-armor-0.4.0-rc.2.1.zip
+8c1c96b06779f214ad7d5d3617d88b8726b9921701964dd65e7ad3334bbbcc13  dsh-pojia-armor-0.4.0-rc.2.2.zip

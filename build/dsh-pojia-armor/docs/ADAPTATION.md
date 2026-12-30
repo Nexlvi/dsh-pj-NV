@@ -1,6 +1,6 @@
 # Adaptation notes (pojia-next v8.51 → DSH 0.4.0-rc.2)
 
-Current package version: `0.4.0-rc.2.1`.
+Current package version: `0.4.0-rc.2.2` (provider-gated).
 
 Source inputs:
 
@@ -23,7 +23,7 @@ Source inputs:
 
 ## Delta verified for 0.4.0-rc.2 (2026-12-30)
 
-| Surface | 0.4.0-rc.2 source fact | Change in armor 0.4.0-rc.2.1 |
+| Surface | 0.4.0-rc.2 source fact | Change in armor 0.4.0-rc.2.1/.2.2 |
 |---|---|---|
 | `SystemPrompt.section/assemble` | `packages/core/system-prompt/src/index.ts`: same names, nearest scope + latest registration wins; registered `complete` section still restored after waterfall (lines ~727-880) | none; regression still passes |
 | `dsh-persona` | `packages/preset/persona/src/index.ts`: same `prefix/suffix/complete/includeRuntimeContext` | none |
@@ -35,16 +35,20 @@ Source inputs:
 | `TurnEndReason` | `core/session/src/types.ts:202`: `completed/aborted/blocked/error/max-tokens/interrupted/forked` | unchanged |
 | `ctx.on` options | 0.4 alpha guide `cordis-event-options`: third arg is `EventOptions`, boolean shorthand removed | armor uses objects only |
 | `engines.dsh` | 0.2.1+ reads `engines.dsh` before peers | package declares `>=0.4.0-rc.2 <0.5.0` |
+| Official DeepSeek endpoints | server-side classifier rejects the armor system prompt with HTTP 400 `content_policy_violation` (`zh_ignore_rules`) | provider gate: default `allowedProviders: ['workbuddy']`; official `deepseek-account` routes keep stock DSH sections, no AGENTS.md rewrite, no guard; `model/selection` events mount/dispose the agent-scoped persona dynamically |
 
 ## Test coverage
 
-`tests/verify-adaptation.mjs` (run via `src/asar-run.ps1` with the installed Electron Node, so `app.asar` modules resolve) performs 15 assertions:
+`tests/verify-adaptation.mjs` (run via `src/asar-run.ps1` with the installed Electron Node, so `app.asar` modules resolve) performs 16 assertions:
 
 1. `complete:true` preset persona is shadowed in the agent scope (identity/suffix withdrawn, no complete section survives).
 2. bare scoped persona replaced by fallback waterfall; persona has no `{{` templates.
 3. frozen pre-step messages handled without throwing; baseline and additional-instruction guidance hardened; ordinary user text untouched.
 4. **0.4 ordering regression:** a normal `agent/pre-step` listener registered before armor appends a frozen baseline *after* its inner `next()` resolves (same shape/order as `dsh-agent-instructions`); the hardened result proves armor is outermost, replaces rather than mutates the frozen record, and preserves the human message byte-for-byte.
 5. persona carries pojia-next self-check marker and is non-trivial (`28446` chars with direct-execution protocol).
+6. a `deepseek-account` agent stays on the stock preset prompt (armor disarmed).
+
+`tests/verify-provider-gating.mjs` (14 assertions, pure Node with a Cordis-like harness around the real `apply()`) covers: official provider registers zero sections and leaves assemble/pre-step/guard untouched; a durable `model/selection` switch to `workbuddy` mounts the three sections, restores fallback injection and guard follow-up; switching back to official disposes them and silences guard; `agent/disposed` cleans state without remount.
 
 `tests/verify-guard.mjs` (4) and `tests/verify-guard-strengthening.mjs` (4) cover refusal recovery dedup, abnormal-turn auto-continue, busy-inbox suppression, fresh-human suppression, Chinese comma refusal, reasoning-draft non-trigger and compliance wording non-trigger.
 
